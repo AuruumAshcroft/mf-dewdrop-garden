@@ -1,356 +1,210 @@
-// garden.js — the simulation core of Dewdrop Garden: beds and plots, soil that
-// dries overnight, the seed pouch and the harvest basket, the shop, the
-// calendar, the weather roll and the end-of-day turn. Nothing here touches the
-// DOM or the canvas, so the whole rule set can be exercised on its own.
+// garden.js — the rulebook of Dewdrop Garden, kept apart from any drawing
+// or input: beds and plots, soil drying overnight, the seed pouch, the
+// harvest basket, the shop, the calendar, the weather roll and the
+// end-of-day turn. Nothing in here reaches for the DOM or the canvas, so
+// the whole rule set can be run and tested on its own.
 //
-// How it is laid out: the two factories (plot, garden) come first, then the
-// calendar lookups and the log/popup bookkeeping, then the player verbs
-// (plant, water, harvest) with the shop, then the counters, and finally the
-// weather roll and the overnight step. Public names, arguments and return
-// shapes are exactly what the rest of the game expects; only the private
-// arrangement and wording moved.
+// Map of the file: the two makers (plot, garden) open it, then the season
+// and day lookups, then the shop and the player verbs (plant, water,
+// harvest), then the counts, then the weather roll with the overnight
+// step, and finally the log and popup bookkeeping. Public names, arguments
+// and return shapes stay exactly as the rest of the game expects; only the
+// private layout and phrasing moved.
 
-import {
-  BED_COUNT,
-  PLOTS_PER_BED,
-  SEASON_LENGTH,
-  GOAL_COINS,
-  START_COINS,
-  START_SEEDS,
-  SPECIAL_DAYS,
-  WEATHER,
-  cropById,
-} from './config.js';
-import {
-  daysNeeded,
-  isReady,
-  sellPrice,
-  seasonOf,
-  dayInSeason,
-  specialKind,
-} from './crops.js';
+import { BED_COUNT, PLOTS_PER_BED, SEASON_LENGTH, GOAL_COINS, START_COINS, START_SEEDS, SPECIAL_DAYS, WEATHER, cropById } from './config.js';
+import { daysNeeded, isReady, sellPrice, seasonOf, dayInSeason, specialKind } from './crops.js';
 import { mulberry32 } from './random.js';
 
 // ---------------------------------------------------------------------------
-// Factories — one empty plot, one bed of plots, one whole garden
+// Makers — one empty plot, one bed of plots, one whole garden
 // ---------------------------------------------------------------------------
 
-// A bare plot of soil. `justPlanted` ticks down a day at a time, so the
-// renderer and the rules can spot a seedling that only just went in.
+// An empty patch of soil. `justPlanted` counts down one day at a time, so
+// the renderer and the rules can tell a seedling that only just went in.
 export function newPlot() {
-  return {
-    crop: null,
-    progress: 0,
-    moist: false,
-    dryDays: 0,
-    wilted: false,
-    justPlanted: 0,
-  };
+  return { crop: null, progress: 0, moist: false, dryDays: 0, wilted: false, justPlanted: 0 };
 }
 
-// A bed is a row of bare plots, assembled by the garden factory below.
-function freshBed() {
-  return Array.from({ length: PLOTS_PER_BED }, () => newPlot());
-}
+// A bed is one row of empty plots, put together by the garden maker below.
+function makeBed() { return Array.from({ length: PLOTS_PER_BED }, () => newPlot()); }
 
-// A brand-new garden: three beds of bare soil, a starting purse, the seed
-// pouch the player opens with, and the watering can already in hand.
+// A fresh garden: three beds of bare soil, a starting purse, the seed pouch
+// the player starts with, and the watering can already in hand.
 export function newGarden() {
-  const beds = Array.from({ length: BED_COUNT }, () => freshBed());
+  const beds = Array.from({ length: BED_COUNT }, () => makeBed());
   return {
-    day: 1,
-    coins: START_COINS,
-    earned: 0,
-    seeds: { ...START_SEEDS },
-    harvest: {},
-    beds,
+    day: 1, coins: START_COINS, earned: 0, seeds: { ...START_SEEDS }, harvest: {}, beds,
     weather: 'sunny',
     log: ['Welcome to Dewdrop Garden! Plant a seed, water it, harvest it.'],
-    popups: [],
-    seasonDone: false,
-    stars: 0,
-    selectedCrop: 'radish',
-    tool: 'water',
-    muted: false,
+    popups: [], seasonDone: false, stars: 0, selectedCrop: 'radish', tool: 'water', muted: false,
   };
 }
 
-// Starting over is just a new garden; its own verb so a restart reads as
-// intent in the caller, not as the constructor running a second time.
-export function restartGarden() {
-  return newGarden();
-}
+// Starting over just builds a new garden; its own verb so a restart reads
+// as intent where it is called, not as the maker running twice.
+export function restartGarden() { return newGarden(); }
 
 // ---------------------------------------------------------------------------
-// Calendar lookups
+// Season and day lookups
 // ---------------------------------------------------------------------------
 
-export function seasonName(garden) {
-  return seasonOf(garden.day).name;
-}
+export function seasonName(g) { return seasonOf(g.day).name; }
 
-export function dayInSeasonOf(garden) {
-  return dayInSeason(garden.day);
-}
+export function dayInSeasonOf(g) { return dayInSeason(g.day); }
 
 // ---------------------------------------------------------------------------
-// Bookkeeping: the garden log and the floating coin popups
+// Reaching a plot, and the seed shop
 // ---------------------------------------------------------------------------
 
-// Newest line on top, trimmed to five so the log panel never overflows.
-export function log(garden, line) {
-  garden.log.unshift(line);
-  if (garden.log.length > 5) {
-    garden.log.length = 5;
-  }
-}
+export function plotAt(g, bed, index) { return g.beds[bed][index]; }
 
-export function popup(garden, x, y, line, color) {
-  const shade = color ? color : '#2f3a24';
-  garden.popups.push({ x, y, text: line, color: shade, life: 1 });
-}
+export function canAfford(g, crop) { return g.coins >= crop.seedCost; }
 
-// ---------------------------------------------------------------------------
-// Plot access and the seed shop
-// ---------------------------------------------------------------------------
-
-export function plotAt(garden, bed, index) {
-  return garden.beds[bed][index];
-}
-
-export function canAfford(garden, crop) {
-  return garden.coins >= crop.seedCost;
-}
-
-export function buySeed(garden, cropId) {
+export function buySeed(g, cropId) {
   const crop = cropById(cropId);
-  if (crop === undefined) {
-    return { ok: false, msg: 'No such seed.' };
-  }
-  if (garden.coins < crop.seedCost) {
-    return { ok: false, msg: `Not enough coins for ${crop.name} seeds.` };
-  }
-  garden.coins -= crop.seedCost;
-  const owned = garden.seeds[cropId] || 0;
-  garden.seeds[cropId] = owned + 1;
-  log(garden, `Bought 1 ${crop.name} seed for ${crop.seedCost} coins.`);
+  if (crop === undefined) return { ok: false, msg: 'No such seed.' };
+  if (g.coins < crop.seedCost) return { ok: false, msg: `Not enough coins for ${crop.name} seeds.` };
+  g.coins -= crop.seedCost;
+  g.seeds[cropId] = (g.seeds[cropId] || 0) + 1;
+  log(g, `Bought 1 ${crop.name} seed for ${crop.seedCost} coins.`);
   return { ok: true, msg: `Bought ${crop.name} seed.` };
 }
 
 // ---------------------------------------------------------------------------
-// Player actions — each returns { ok, msg, ... } so the UI can show feedback
+// Player verbs — each answers { ok, msg, ... } so the UI can show feedback
 // ---------------------------------------------------------------------------
 
-export function plantSeed(garden, bed, index) {
-  const plot = plotAt(garden, bed, index);
-  const crop = cropById(garden.selectedCrop);
-  if (crop === undefined) {
-    return { ok: false, msg: 'Pick a seed first.' };
-  }
-  if (plot.crop !== null) {
-    return { ok: false, msg: 'Something already grows here.' };
-  }
-  const owned = garden.seeds[crop.id] || 0;
-  if (owned <= 0) {
-    // Helpful: buy one seed on the spot when the purse allows, so planting
+export function plantSeed(g, bed, index) {
+  const p = plotAt(g, bed, index), crop = cropById(g.selectedCrop);
+  if (crop === undefined) return { ok: false, msg: 'Pick a seed first.' };
+  if (p.crop !== null) return { ok: false, msg: 'Something already grows here.' };
+  if ((g.seeds[crop.id] || 0) <= 0) {
+    // Kind move: buy one seed on the spot when the purse allows, so planting
     // never hits a dead end.
-    if (garden.coins >= crop.seedCost) {
-      buySeed(garden, crop.id);
-    } else {
-      return { ok: false, msg: `Out of ${crop.name} seeds — buy more in the seed shop.` };
-    }
+    if (g.coins >= crop.seedCost) buySeed(g, crop.id);
+    else return { ok: false, msg: `Out of ${crop.name} seeds — buy more in the seed shop.` };
   }
-  garden.seeds[crop.id] -= 1;
-  plot.crop = crop.id;
-  plot.progress = 0;
-  plot.moist = false;
-  plot.dryDays = 0;
-  plot.wilted = false;
-  plot.justPlanted = 1;
-  log(garden, `Planted ${crop.name}. Water it every day!`);
+  g.seeds[crop.id] -= 1;
+  p.crop = crop.id; p.progress = 0; p.moist = false; p.dryDays = 0; p.wilted = false; p.justPlanted = 1;
+  log(g, `Planted ${crop.name}. Water it every day!`);
   return { ok: true, msg: `Planted ${crop.name}.`, crop };
 }
 
-export function waterPlot(garden, bed, index) {
-  const plot = plotAt(garden, bed, index);
-  if (plot.crop === null) {
-    return { ok: false, msg: 'Nothing planted here yet.' };
-  }
-  if (plot.moist) {
-    return { ok: false, msg: 'This soil is already wet.' };
-  }
-  plot.moist = true;
-  plot.dryDays = 0;
-  if (plot.wilted === false) {
-    return { ok: true, msg: 'Watered.' };
-  }
-  plot.wilted = false;
-  log(garden, `${cropById(plot.crop).name} perked up again!`);
+export function waterPlot(g, bed, index) {
+  const p = plotAt(g, bed, index);
+  if (p.crop === null) return { ok: false, msg: 'Nothing planted here yet.' };
+  if (p.moist) return { ok: false, msg: 'This soil is already wet.' };
+  p.moist = true; p.dryDays = 0;
+  if (p.wilted === false) return { ok: true, msg: 'Watered.' };
+  p.wilted = false;
+  log(g, `${cropById(p.crop).name} perked up again!`);
   return { ok: true, msg: 'Revived!', revived: true };
 }
 
-export function harvestPlot(garden, bed, index) {
-  const plot = plotAt(garden, bed, index);
-  if (plot.crop === null) {
-    return { ok: false, msg: 'Nothing to harvest here.' };
-  }
-  const season = seasonName(garden);
-  if (isReady(plot, season) === false) {
-    return { ok: false, msg: `${cropById(plot.crop).name} is not ready yet — keep watering.` };
-  }
-  const crop = cropById(plot.crop);
-  const price = sellPrice(crop, season, dayInSeasonOf(garden));
-  garden.coins += price;
-  garden.earned += price;
-  const tally = garden.harvest[crop.id] || 0;
-  garden.harvest[crop.id] = tally + 1;
+export function harvestPlot(g, bed, index) {
+  const p = plotAt(g, bed, index);
+  if (p.crop === null) return { ok: false, msg: 'Nothing to harvest here.' };
+  const season = seasonName(g);
+  if (isReady(p, season) === false) return { ok: false, msg: `${cropById(p.crop).name} is not ready yet — keep watering.` };
+  const crop = cropById(p.crop), price = sellPrice(crop, season, dayInSeasonOf(g));
+  g.coins += price; g.earned += price;
+  g.harvest[crop.id] = (g.harvest[crop.id] || 0) + 1;
   const earnedText = `Harvested ${crop.name} for ${price} coins!`;
-  log(garden, earnedText);
-  garden.beds[bed][index] = newPlot();
+  log(g, earnedText);
+  g.beds[bed][index] = newPlot();
   return { ok: true, msg: earnedText, price, crop };
 }
 
 // ---------------------------------------------------------------------------
-// Counters over all plots
+// Counts across every plot
 // ---------------------------------------------------------------------------
 
-// Walk every plot once and tally the ones the test accepts. Both public
-// counters below are thin wrappers over this one walk.
-function tallyPlots(garden, test) {
+// One walk over every plot, counting the ones that pass the test. The two
+// public counters below are thin wrappers over this single walk.
+function countWhere(g, test) {
   let total = 0;
-  garden.beds.forEach((bed) => {
-    bed.forEach((plot) => {
-      if (test(plot)) {
-        total += 1;
-      }
-    });
-  });
+  for (const bed of g.beds) for (const p of bed) total += test(p) ? 1 : 0;
   return total;
 }
 
-export function countReady(garden) {
-  const season = seasonName(garden);
-  return tallyPlots(garden, (plot) => plot.crop !== null && isReady(plot, season));
+export function countReady(g) {
+  const season = seasonName(g);
+  return countWhere(g, (p) => p.crop !== null && isReady(p, season));
 }
 
-export function countPlanted(garden) {
-  return tallyPlots(garden, (plot) => plot.crop !== null);
-}
+export function countPlanted(g) { return countWhere(g, (p) => p.crop !== null); }
 
 // ---------------------------------------------------------------------------
-// Weather and the end of the day
+// Weather, and closing the day
 // ---------------------------------------------------------------------------
 
-// Tomorrow's weather rolls from the day number, so a replay is reproducible.
+// The next day's weather is rolled from the day number, so a replay comes
+// out the same.
 export function rollWeather(day) {
   const rng = mulberry32(day * 7919 + 13);
-  if (SPECIAL_DAYS.rain.includes(dayInSeason(day))) {
-    return 'rain';
-  }
-  if (rng() < WEATHER.rainChance) {
-    return 'rain';
-  }
-  return 'sunny';
+  if (SPECIAL_DAYS.rain.includes(dayInSeason(day))) return 'rain';
+  return rng() < WEATHER.rainChance ? 'rain' : 'sunny';
 }
 
-// One word, pluralised the way the log lines do it: "1 crop grew", "2 crops grew".
-function pluralize(count, singular) {
-  if (count === 1) {
-    return singular;
-  }
-  return singular + 's';
+// One word, made plural the way the log lines say it: "1 crop grew", "2 crops grew".
+function plural(count, singular) { return count === 1 ? singular : singular + 's'; }
+
+// Score the finished season from the coins earned: 500 for one star, 750
+// for two, 1000 for three — and write the result into the garden log.
+function scoreSeason(g) {
+  g.seasonDone = true;
+  const stars = g.earned >= 1000 ? 3 : g.earned >= 750 ? 2 : g.earned >= GOAL_COINS ? 1 : 0;
+  g.stars = stars;
+  log(g, stars > 0
+    ? `Season complete! You earned ${g.earned} coins — ${stars} ${stars === 1 ? 'star' : 'stars'}!`
+    : `Season complete! You earned ${g.earned} coins — the ${GOAL_COINS}-coin goal waits for next season.`);
 }
 
-// Rate the finished season from the coins earned: 500 for one star, 750 for
-// two, 1000 for three — and write the result into the garden log.
-function rateSeason(garden) {
-  garden.seasonDone = true;
-  let stars = 0;
-  if (garden.earned >= 1000) {
-    stars = 3;
-  } else if (garden.earned >= 750) {
-    stars = 2;
-  } else if (garden.earned >= GOAL_COINS) {
-    stars = 1;
-  }
-  garden.stars = stars;
-  if (stars > 0) {
-    let word = 'stars';
-    if (stars === 1) word = 'star';
-    log(garden, `Season complete! You earned ${garden.earned} coins — ${stars} ${word}!`);
+// One planted plot's overnight step. A wet plot (watered, or rained on)
+// grows one day and drops its dry streak; a dry plot adds a dry day and
+// wilts on the second in a row. Soil always dries overnight — water lasts
+// one day, never two.
+function ageOne(p, season, rained, tally) {
+  if (p.moist || rained) {
+    if (p.wilted === false) { p.progress += 1; tally.grew += 1; }
+    p.dryDays = 0;
   } else {
-    log(garden, `Season complete! You earned ${garden.earned} coins — the ${GOAL_COINS}-coin goal waits for next season.`);
+    p.dryDays += 1;
+    if (p.dryDays >= 2 && p.wilted === false) { p.wilted = true; tally.wilted += 1; }
   }
+  p.moist = false;
+  if (p.justPlanted > 0) p.justPlanted -= 1;
+  if (isReady(p, season)) tally.ready += 1;
 }
 
-// One planted plot's overnight step. A wet plot (watered, or rained on) grows
-// a day and clears its dry streak; a dry plot adds a dry day and wilts on the
-// second in a row. Soil always dries overnight — water carries one day, never two.
-function agePlot(plot, season, rained, tally) {
-  const wet = plot.moist || rained;
-  if (wet) {
-    if (plot.wilted === false) {
-      plot.progress += 1;
-      tally.grew += 1;
-    }
-    plot.dryDays = 0;
-  } else {
-    plot.dryDays += 1;
-    if (plot.dryDays >= 2 && plot.wilted === false) {
-      plot.wilted = true;
-      tally.wilted += 1;
-    }
-  }
-  plot.moist = false;
-  if (plot.justPlanted > 0) {
-    plot.justPlanted -= 1;
-  }
-  if (isReady(plot, season)) {
-    tally.ready += 1;
-  }
+export function endDay(g) {
+  const season = seasonName(g), tally = { grew: 0, wilted: 0, ready: 0 }, rained = g.weather === 'rain';
+  for (const bed of g.beds) for (const p of bed) if (p.crop !== null) ageOne(p, season, rained, tally);
+  g.day += 1;
+  g.weather = rollWeather(g.day);
+  const kind = specialKind(g.day);
+  let note = `Day ${g.day} — ${seasonName(g)}: ${tally.grew} ${plural(tally.grew, 'crop')} grew`;
+  if (tally.ready > 0) note += `, ${tally.ready} ready to harvest`;
+  if (tally.wilted > 0) note += `, ${tally.wilted} wilted from thirst`;
+  if (g.weather === 'rain') note += '. Rain today — free watering!';
+  if (kind === 'market') note += ' Market Day: everything sells DOUBLE!';
+  if (kind === 'festival') note += ' Spring Festival: pumpkins pay +50%!';
+  log(g, note);
+  // The season ends once day 28 has been played and day 29 begins.
+  if (g.day > SEASON_LENGTH && g.seasonDone === false) scoreSeason(g);
+  return { grew: tally.grew, wilted: tally.wilted, ready: tally.ready, weather: g.weather, special: kind };
 }
 
-export function endDay(garden) {
-  const season = seasonName(garden);
-  const tally = { grew: 0, wilted: 0, ready: 0 };
-  const rained = garden.weather === 'rain';
-  garden.beds.forEach((bed) => {
-    bed.forEach((plot) => {
-      if (plot.crop === null) {
-        return;
-      }
-      agePlot(plot, season, rained, tally);
-    });
-  });
-  garden.day += 1;
-  garden.weather = rollWeather(garden.day);
-  const kind = specialKind(garden.day);
-  let note = `Day ${garden.day} — ${seasonName(garden)}: ${tally.grew} ${pluralize(tally.grew, 'crop')} grew`;
-  if (tally.ready > 0) {
-    note += `, ${tally.ready} ready to harvest`;
-  }
-  if (tally.wilted > 0) {
-    note += `, ${tally.wilted} wilted from thirst`;
-  }
-  if (garden.weather === 'rain') {
-    note += '. Rain today — free watering!';
-  }
-  if (kind === 'market') {
-    note += ' Market Day: everything sells DOUBLE!';
-  }
-  if (kind === 'festival') {
-    note += ' Spring Festival: pumpkins pay +50%!';
-  }
-  log(garden, note);
-  // The season ends when day 28 has been played and day 29 begins.
-  if (garden.day > SEASON_LENGTH && garden.seasonDone === false) {
-    rateSeason(garden);
-  }
-  return {
-    grew: tally.grew,
-    wilted: tally.wilted,
-    ready: tally.ready,
-    weather: garden.weather,
-    special: kind,
-  };
+// ---------------------------------------------------------------------------
+// Bookkeeping: garden log and floating coin popups
+// ---------------------------------------------------------------------------
+
+// Newest line first, cut to five so the log panel never runs over.
+export function log(g, line) {
+  g.log.unshift(line);
+  if (g.log.length > 5) g.log.length = 5;
+}
+
+export function popup(g, x, y, line, color) {
+  g.popups.push({ x, y, text: line, color: color || '#2f3a24', life: 1 });
 }
