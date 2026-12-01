@@ -57,44 +57,43 @@ function closeHelpIfOpen() {
   return false;
 }
 
-function actOnPlot(bed, index) {
-  if (ui.screen !== 'play' || closeHelpIfOpen()) return;
-  const r = plotRect(bed, index);
-  const cx = r.x + r.w / 2;
-  const cy = r.y + r.h / 2;
-  if (g.tool === 'plant') {
-    const res = plantSeed(g, bed, index);
-    if (res.ok) {
-      plantSound();
-      popup(g, cx, r.y + 10, 'planted!', '#3f9e4d');
-      announce(res.msg);
-    } else {
-      errorSound();
-      announce(res.msg);
-    }
-    return;
-  }
-  if (g.tool === 'water') {
-    const res = waterPlot(g, bed, index);
-    if (res.ok) {
-      waterSound();
-      popup(g, cx, r.y + 10, res.revived ? 'revived!' : 'splish!', '#3fa7d6');
-      announce(res.msg);
-    } else {
-      errorSound();
-      announce(res.msg);
-    }
-    return;
-  }
-  const res = harvestPlot(g, bed, index);
-  if (res.ok) {
-    harvestSound();
-    setTimeout(() => coinSound(), 150);
-    popup(g, cx, r.y + 10, `+${res.price} coins!`, '#b8860b');
-    announce(res.msg);
-  } else {
+function canAct() {
+  return ui.screen === 'play' && !closeHelpIfOpen();
+}
+
+function showPlotResult(res, sound, text, color, cx, top, extra) {
+  if (!res.ok) {
     errorSound();
     announce(res.msg);
+    return;
+  }
+  sound();
+  if (extra) extra();
+  popup(g, cx, top, text, color);
+  announce(res.msg);
+}
+
+function actOnPlot(bed, index) {
+  if (!canAct()) return;
+  const r = plotRect(bed, index);
+  const cx = r.x + r.w / 2;
+  const top = r.y + 10;
+  switch (g.tool) {
+    case 'plant': {
+      const res = plantSeed(g, bed, index);
+      showPlotResult(res, plantSound, 'planted!', '#3f9e4d', cx, top);
+      break;
+    }
+    case 'water': {
+      const res = waterPlot(g, bed, index);
+      showPlotResult(res, waterSound, res.revived ? 'revived!' : 'splish!', '#3fa7d6', cx, top);
+      break;
+    }
+    default: {
+      const res = harvestPlot(g, bed, index);
+      showPlotResult(res, harvestSound, `+${res.price} coins!`, '#b8860b', cx, top, () => setTimeout(() => coinSound(), 150));
+      break;
+    }
   }
 }
 
@@ -106,7 +105,7 @@ bindInput(canvas, {
   },
   onPlot: actOnPlot,
   onTool: (tool) => {
-    if (ui.screen !== 'play' || closeHelpIfOpen()) return;
+    if (!canAct()) return;
     if (g.tool !== tool) {
       g.tool = tool;
       clickSound();
@@ -114,13 +113,13 @@ bindInput(canvas, {
     }
   },
   onSeedSelect: (id) => {
-    if (ui.screen !== 'play' || closeHelpIfOpen()) return;
+    if (!canAct()) return;
     g.selectedCrop = id;
     g.tool = 'plant';
     clickSound();
   },
   onBuySeed: (id) => {
-    if (ui.screen !== 'play' || closeHelpIfOpen()) return;
+    if (!canAct()) return;
     const res = buySeed(g, id);
     if (res.ok) {
       coinSound();
@@ -131,7 +130,7 @@ bindInput(canvas, {
     announce(res.msg);
   },
   onEndDay: () => {
-    if (ui.screen !== 'play' || closeHelpIfOpen()) return;
+    if (!canAct()) return;
     const summary = endDay(g);
     ui.daySummary = summary;
     daySound();
@@ -178,8 +177,11 @@ if (shotMode) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     ui.t += dt;
-    for (const p of g.popups) p.life -= dt * 0.8;
-    g.popups = g.popups.filter((p) => p.life > 0);
+    for (let i = g.popups.length - 1; i >= 0; i--) {
+      const p = g.popups[i];
+      p.life -= dt * 0.8;
+      if (p.life <= 0) g.popups.splice(i, 1);
+    }
     render(ctx, g, ui, ui.t);
     requestAnimationFrame(frame);
   }

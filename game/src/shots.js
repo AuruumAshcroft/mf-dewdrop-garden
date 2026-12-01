@@ -19,18 +19,20 @@ function setPlot(g, bed, index, cropId, progress, moist, wilted) {
 // Fill a bed with a repeating crop pattern at mixed stages: the first beds show
 // the whole life of a plant in one glance.
 function mixedBed(g, bed, crops, season) {
-  crops.forEach((cropId, i) => {
+  for (let i = 0; i < crops.length; i++) {
+    const cropId = crops[i];
     const crop = cropById(cropId);
     const need = daysNeeded(crop, season);
     const stages = [0, 1, Math.ceil(need / 2), need - 1, need];
     setPlot(g, bed, i, cropId, stages[i % stages.length], i % 2 === 0, false);
-  });
+  }
 }
 
 export function stageShot(name) {
   const g = newGarden();
   g.log = [];
-  if (name === 'garden') {
+  switch (name) {
+  case 'garden': {
     // COVER — Day 12 of Spring: a full garden at every stage, the watering can
     // in hand over a thirsty plot, baskets already filling.
     g.day = 12;
@@ -58,7 +60,7 @@ export function stageShot(name) {
     log(g, 'Welcome to Dewdrop Garden! Plant a seed, water it, harvest it.');
     return { garden: g, mouse: { x: 560, y: 330, inCanvas: true }, hoverPlot: { bed: 1, index: 3 } };
   }
-  if (name === 'planting') {
+  case 'planting': {
     // Day 3: the garden just begun — sprouts, empty soil, trowel in hand.
     g.day = 3;
     g.weather = 'sunny';
@@ -81,7 +83,7 @@ export function stageShot(name) {
     log(g, 'Welcome to Dewdrop Garden! Plant a seed, water it, harvest it.');
     return { garden: g, mouse: { x: 700, y: 200, inCanvas: true }, hoverPlot: { bed: 0, index: 5 } };
   }
-  if (name === 'harvest') {
+  case 'harvest': {
     // Day 18: harvest morning — beds glowing READY, basket in hand, full baskets.
     g.day = 18;
     g.weather = 'sunny';
@@ -91,11 +93,10 @@ export function stageShot(name) {
     g.harvest = { radish: 9, lettuce: 7, carrot: 6, tomato: 4, corn: 2, pumpkin: 1 };
     mixedBed(g, 0, ['radish', 'lettuce', 'carrot', 'tomato', 'radish', 'lettuce', 'carrot', 'tomato'], 'Spring');
     mixedBed(g, 1, ['tomato', 'corn', 'pumpkin', 'radish', 'lettuce', 'carrot', 'tomato', 'corn'], 'Spring');
-    for (let i = 0; i < 8; i++) {
-      const crop = ['pumpkin', 'corn', 'tomato', 'radish', 'lettuce', 'carrot', 'tomato', 'corn'][i];
+    ['pumpkin', 'corn', 'tomato', 'radish', 'lettuce', 'carrot', 'tomato', 'corn'].forEach((crop, i) => {
       const need = daysNeeded(cropById(crop), 'Spring');
       setPlot(g, 2, i, crop, need, i % 2 === 0, false);
-    }
+    });
     g.selectedCrop = 'radish';
     g.tool = 'harvest';
     log(g, 'Harvested Star Pumpkin for 40 coins!');
@@ -105,6 +106,7 @@ export function stageShot(name) {
     log(g, 'Welcome to Dewdrop Garden! Plant a seed, water it, harvest it.');
     return { garden: g, mouse: { x: 620, y: 470, inCanvas: true }, hoverPlot: { bed: 2, index: 2 } };
   }
+  default: {
   // 'market' — Day 21, Market Day: double prices, a full late-season garden.
   g.day = 21;
   g.weather = 'sunny';
@@ -123,4 +125,6 @@ export function stageShot(name) {
   log(g, 'Almost at the 500-coin goal — 28 coins to go!');
   log(g, 'Welcome to Dewdrop Garden! Plant a seed, water it, harvest it.');
   return { garden: g, mouse: { x: 480, y: 200, inCanvas: true }, hoverPlot: { bed: 0, index: 1 } };
+  }
+  }
 }
